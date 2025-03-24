@@ -1,7 +1,11 @@
 const express = require('express');
 const mysql = require('mysql2');
+const multer = require('multer');
+const path = require('path');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
+const PDFDocument = require('pdfkit');
+const fs = require('fs');
 const cors = require('cors'); // Importa CORS
 require('dotenv').config();
 
@@ -36,6 +40,27 @@ const dbVinculacion = mysql.createConnection({
   database: 'vinculacion_bd'
 });
 
+const storage = multer.diskStorage({
+  destination: (req, file, cb) => {
+    cb(null, './uploads'); // Carpeta donde se guardarán los archivos
+  },
+  filename: (req, file, cb) => {
+    cb(null, Date.now() + path.extname(file.originalname)); // Nombre del archivo con la extensión original
+  }
+});
+
+// Filtro de archivos (acepta cualquier tipo de archivo)
+const fileFilter = (req, file, cb) => {
+  // Acepta cualquier tipo de archivo
+  cb(null, true); // Siempre true, lo que permite todos los archivos
+};
+
+// Inicialización de multer
+const upload = multer({ 
+  storage: storage,
+  fileFilter: fileFilter
+});
+
 
 // Obtener estudiantes desde la base de datos duale
 app.get('/estudiantes', (req, res) => {
@@ -68,91 +93,99 @@ app.get('/buscar-estudiante/:matricula', (req, res) => {
   });
 });
 
+app.post('/registrar-manualmente-duale', async (req, res) => {
+  const {
+      matricula, nombre, fecha_nacimiento, curp, genero, division,
+      programa_estudios, seguridad_social, status, cuatrimestre, 
+      correo_electronico, telefono, usuario, password
+  } = req.body;
 
-  app.post('/registrar-manualmente-duale', (req, res) => {
-    const {
-        matricula, nombre, fecha_nacimiento, curp, genero, division,
-        programa_estudios, seguridad_social, status, cuatrimestre, 
-        correo_electronico, telefono
-    } = req.body;
+  try {
+      // Verificar si la matrícula ya existe en la base de datos Duale
+      const [results] = await dbDuale.promise().query(
+          'SELECT COUNT(*) AS count FROM estudiantes WHERE matricula = ?', 
+          [matricula]
+      );
 
-    // Verificar si la matrícula ya existe en la base de datos Duale
-    dbDuale.query(
-        'SELECT COUNT(*) AS count FROM estudiantes WHERE matricula = ?', 
-        [matricula], 
-        (err, results) => {
-            if (err) {
-                console.error('Error al verificar matrícula:', err);
-                return res.status(500).json({ error: 'Error al verificar matrícula en la base de datos duale' });
-            }
+      if (results[0].count > 0) {
+          return res.status(400).json({ error: 'Matrícula duplicada. Ya existe un estudiante con esta matrícula en la base de datos.' });
+      }
 
-            if (results[0].count > 0) {
-                return res.status(400).json({ error: 'Matrícula duplicada. Ya existe un estudiante con esta matrícula en la base de datos.' });
-            }
+      // Encriptar la contraseña con bcrypt
+      const hashedPassword = await bcrypt.hash(password, 10);
 
-            // Si no existe, insertar el estudiante
-            dbDuale.query(
-                `INSERT INTO estudiantes 
-                (matricula, nombre, fechaNacimiento, curp, genero, division, 
-                programaEstudios, seguridadSocial, status, cuatrimestre, 
-                correoElectronico, telefono) 
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-                [matricula, nombre, fecha_nacimiento, curp, genero, division, 
-                programa_estudios, seguridad_social, status, cuatrimestre, 
-                correo_electronico, telefono],
-                (insertErr) => {
-                    if (insertErr) {
-                        console.error('Error al insertar estudiante en la base de datos duale:', insertErr);
-                        return res.status(500).json({ error: 'Error al registrar estudiante en la base de datos duale' });
-                    }
+      // Insertar el estudiante con los nuevos campos
+      await dbDuale.promise().query(
+          `INSERT INTO estudiantes 
+          (matricula, nombre, fechaNacimiento, curp, genero, division, 
+          programaEstudios, seguridadSocial, status, cuatrimestre, 
+          correoElectronico, telefono, usuario, password, rol) 
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'alumno')`,
+          [matricula, nombre, fecha_nacimiento, curp, genero, division, 
+          programa_estudios, seguridad_social, status, cuatrimestre, 
+          correo_electronico, telefono, usuario, hashedPassword]
+      );
 
-                    res.json({ message: 'Estudiante registrado en la base de datos duale' });
-                }
-            );
-        }
-    );
+      res.json({ message: 'Estudiante registrado en la base de datos duale con usuario y contraseña encriptada' });
+
+  } catch (error) {
+      console.error('Error en el proceso:', error);
+      res.status(500).json({ error: 'Error al registrar estudiante en la base de datos duale' });
+  }
 });
   
-  app.post('/registrar-estudiante-duale', async (req, res) => {
-    try {
+app.post('/registrar-estudiante-duale', async (req, res) => {
+  try {
       const {
-        matricula, nombre, fechaNacimiento, curp, genero, division,
-        programaEstudios, seguridadSocial, status, cuatrimestre,
-        correoElectronico, telefono
+          matricula, nombre, fechaNacimiento, curp, genero, division,
+          programaEstudios, seguridadSocial, status, cuatrimestre,
+          correoElectronico, telefono, usuario, password
       } = req.body;
-  
+
       // Verificar que ningún campo obligatorio esté vacío
       if (!matricula || !nombre || !fechaNacimiento || !curp || !genero || !division || 
-          !programaEstudios || !seguridadSocial || !status || !correoElectronico || !telefono) {
-        return res.status(400).json({ error: 'Todos los campos obligatorios deben ser llenados.' });
+          !programaEstudios || !seguridadSocial || !status || !correoElectronico || 
+          !telefono || !usuario || !password) {
+          return res.status(400).json({ error: 'Todos los campos obligatorios deben ser llenados.' });
       }
-  
+
       // Convertir cuatrimestre a número para evitar errores de tipo
       const cuatrimestreNum = parseInt(cuatrimestre, 10);
       if (isNaN(cuatrimestreNum) || cuatrimestreNum <= 0) {
-        return res.status(400).json({ error: 'El cuatrimestre debe ser un número válido.' });
+          return res.status(400).json({ error: 'El cuatrimestre debe ser un número válido.' });
       }
-  
+
       // Verificar si la matrícula ya existe
       const [existingStudents] = await dbDuale.promise().query('SELECT * FROM estudiantes WHERE matricula = ?', [matricula]);
-  
+
       if (existingStudents.length > 0) {
-        return res.status(400).json({ error: 'Matrícula duplicada. Ya existe un estudiante con esta matrícula.' });
+          return res.status(400).json({ error: 'Matrícula duplicada. Ya existe un estudiante con esta matrícula.' });
       }
-  
-      // Insertar el nuevo estudiante
+
+      // Verificar si el usuario ya existe
+      const [existingUsers] = await dbDuale.promise().query('SELECT * FROM estudiantes WHERE usuario = ?', [usuario]);
+
+      if (existingUsers.length > 0) {
+          return res.status(400).json({ error: 'El nombre de usuario ya está en uso.' });
+      }
+
+      // Encriptar la contraseña antes de guardarla
+      const saltRounds = 10;
+      const hashedPassword = await bcrypt.hash(password, saltRounds);
+
+      // Insertar el nuevo estudiante con usuario y contraseña encriptada
       await dbDuale.promise().query(
-        'INSERT INTO estudiantes (matricula, nombre, fechaNacimiento, curp, genero, division, programaEstudios, seguridadSocial, status, cuatrimestre, correoElectronico, telefono) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
-        [matricula, nombre, fechaNacimiento, curp, genero, division, programaEstudios, seguridadSocial, status, cuatrimestreNum, correoElectronico, telefono]
+          'INSERT INTO estudiantes (matricula, nombre, fechaNacimiento, curp, genero, division, programaEstudios, seguridadSocial, status, cuatrimestre, correoElectronico, telefono, usuario, password) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+          [matricula, nombre, fechaNacimiento, curp, genero, division, programaEstudios, seguridadSocial, status, cuatrimestreNum, correoElectronico, telefono, usuario, hashedPassword]
       );
-  
+
       res.json({ message: 'Estudiante registrado exitosamente en la base de datos duale' });
-  
-    } catch (error) {
+
+  } catch (error) {
       console.error('Error al registrar estudiante:', error);
       res.status(500).json({ error: 'Error al registrar estudiante en la base de datos duale' });
-    }
-  });
+  }
+});
   
 app.post('/registrar-tutor-interno', async (req, res) => {
   console.log('Datos recibidos en el servidor:', req.body); // Verificar datos entrantes
@@ -319,14 +352,33 @@ app.post('/registrar-tutor-interno', async (req, res) => {
                     return res.json({ token, role: director.rol, userId: director.id });
                 }
 
-                // Si no está en ninguna tabla
-                return res.status(401).json({ error: 'Usuario no encontrado' });
+                // Buscar en la tabla 'estudiantes'
+                dbDuale.query('SELECT * FROM estudiantes WHERE usuario = ?', [usuario], async (err, results) => {
+                    if (err) {
+                        console.error('Error en la consulta:', err);
+                        return res.status(500).json({ error: 'Error del servidor' });
+                    }
+
+                    if (results.length > 0) {
+                        const estudiante = results[0];
+                        const isMatch = await bcrypt.compare(password, estudiante.password);
+                        if (!isMatch) {
+                            return res.status(401).json({ error: 'Contraseña incorrecta' });
+                        }
+
+                        const token = jwt.sign({ id: estudiante.id, role: estudiante.rol }, SECRET_KEY, { expiresIn: '1h' });
+                        return res.json({ token, role: estudiante.rol, userId: estudiante.id });
+                    }
+
+                    // Si no está en ninguna tabla
+                    return res.status(401).json({ error: 'Usuario no encontrado' });
+                });
             });
         });
     });
 });
 
-  
+
   app.post("/tutores-externos", (req, res) => {
     const { nombre_Tutor, telefono_Tutor, correo_electronico_Tutor, usuario, password } = req.body;
   
@@ -355,25 +407,31 @@ app.post('/registrar-tutor-interno', async (req, res) => {
     });
   });
   
+  app.post("/registrar-alta", (req, res) => {
+    console.log(req.body); // Verifica los datos recibidos
   
-
-// alta tutor interno
-app.post("/registrar-alta", (req, res) => {
-  const { puestoTrabajo, area, nombrePuesto, objetivoPuesto, actividadesEtapas, cuatrimestre, asignatura, unidadAprendizaje, resultadoAprendizaje } = req.body;
-
-  const sql = `INSERT INTO altas (puesto_trabajo, area, nombre_puesto, objetivo_puesto, actividades_etapas, cuatrimestre, asignatura, unidad_aprendizaje, resultado_aprendizaje)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`;
-
-  dbDuale.query(sql, [puestoTrabajo, area, nombrePuesto, objetivoPuesto, actividadesEtapas, cuatrimestre, asignatura, unidadAprendizaje, resultadoAprendizaje], (err, result) => {
-    if (err) {
-      console.error("Error al registrar el alta:", err);
-      res.status(500).json({ error: "Error al registrar el alta en la base de datos." });
-    } else {
-      res.json({ message: "Alta registrada correctamente." });
+    const { puestoTrabajo, area, nombrePuesto, objetivoPuesto, actividadesEtapas, cuatrimestre, asignatura, unidadAprendizaje, resultadoAprendizaje, estudianteAId } = req.body;
+  
+    // Verificar que se haya enviado el 'estudianteId'
+    if (!estudianteAId) {
+      return res.status(400).json({ error: "El ID del estudiante es obligatorio." });
     }
+  
+    // Consulta SQL para insertar los datos en la tabla 'altas'
+    const sql = `INSERT INTO altas (puesto_trabajo, area, nombre_puesto, objetivo_puesto, actividades_etapas, cuatrimestre, asignatura, unidad_aprendizaje, resultado_aprendizaje, estudianteA_id) 
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
+  
+    // Ejecutar la consulta con los datos recibidos
+    dbDuale.query(sql, [puestoTrabajo, area, nombrePuesto, objetivoPuesto, actividadesEtapas, cuatrimestre, asignatura, unidadAprendizaje, resultadoAprendizaje, estudianteAId], (err, result) => {
+      if (err) {
+        console.error("Error al registrar el alta:", err);
+        return res.status(500).json({ error: "Error al registrar el alta en la base de datos." });
+      } else {
+        res.status(201).json({ message: "Alta registrada correctamente." });
+      }
+    });
   });
-});
-
+  
 app.post("/seguimiento", async (req, res) => {
   try {
     const { estudiante_id, tutor_externo_id, utp_director_id, retroalimentacion, comentario } = req.body;
@@ -474,8 +532,312 @@ app.post("/evaluaciones", (req, res) => {
   }
 });
 
+app.get('/evaluaciones/:id_estudiante', (req, res) => {
+  const { id_estudiante } = req.params;
+
+  const query = `
+    SELECT portafolio_evidencias, producto, 
+    (COALESCE(portafolio_evidencias, 0) + COALESCE(producto, 0)) / 2 AS evaluacion_final 
+    FROM evaluaciones WHERE id_estudiante = ?
+  `;
+
+  dbDuale.query(query, [id_estudiante], (err, results) => {
+    if (err) {
+      console.error("Error en la consulta:", err);
+      return res.status(500).json({ error: "Error al obtener las evaluaciones." });
+    }
+    res.json(results);
+  });
+});
+
+app.get('/seguimiento/:estudiante_id', (req, res) => {
+  const { estudiante_id } = req.params;
+
+  const query = 'SELECT comentario, retroalimentacion FROM seguimiento WHERE estudiante_id = ?';
+
+  dbDuale.query(query, [estudiante_id], (err, results) => {
+      if (err) {
+          console.error(err);
+          res.status(500).json({ message: 'Error del servidor.' });
+      } else if (results.length > 0) {
+          res.status(200).json(results);
+      } else {
+          // Devuelve un array vacío si no se encuentran registros
+          res.status(200).json([]); // En vez de 404, se devuelve un array vacío
+      }
+  });
+});
 
 
+app.get('/mostrar-datos/tutores-internos', (req, res) => {
+  const query = "SELECT nombre, telefono, correoElectronico FROM utp_directores WHERE rol = 'tutorInterno'";
+  dbDuale.query(query, (error, results) => {
+    if (error) {
+      console.error('Error al obtener los datos:', error);
+      res.status(500).json({ error: 'Error al obtener los datos' });
+    } else {
+      res.json(results);
+    }
+  });
+});
+
+app.get("/altas/:estudianteAId", (req, res) => {
+  const estudianteAId = req.params.estudianteAId;
+
+  if (!estudianteAId) {
+    return res.status(400).json({ error: "El ID del estudiante es obligatorio." });
+  }
+
+  const sql = `SELECT puesto_trabajo, area, nombre_puesto, objetivo_puesto, actividades_etapas, cuatrimestre, asignatura, unidad_aprendizaje, resultado_aprendizaje
+               FROM altas
+               WHERE estudianteA_id = ?`;
+
+  dbDuale.query(sql, [estudianteAId], (err, results) => {
+    if (err) {
+      console.error("Error al obtener los datos de la alta:", err);
+      return res.status(500).json({ error: "Error al obtener los datos de la alta en la base de datos." });
+    }
+
+    // Devuelve un array vacío si no hay registros en lugar de 404
+    if (results.length === 0) {
+      return res.status(200).json([]); // Respuesta vacía en vez de un 404
+    }
+
+    res.status(200).json(results);
+  });
+});
+
+
+app.post("/registrar-vinculacion", (req, res) => {
+  const {
+    nombre_empresa, direccion, contacto_nombre, contacto_puesto, correo_electronico, telefono, pagina_web,
+    estado_convenio, fecha_inicio, fecha_fin, sector, tamano_empresa, ubicacion
+  } = req.body;
+
+  const sectoresPermitidos = [
+    "industrial", "automotriz", "tecnológico", "financiero", "comercial", "salud", "educativo", "otro"
+  ];
+
+  if (!nombre_empresa || !direccion || !contacto_nombre || !contacto_puesto || !correo_electronico || 
+      !estado_convenio || !fecha_inicio || !fecha_fin || !sector || !tamano_empresa || !ubicacion) {
+    return res.sendStatus(400);
+  }
+
+  if (!sectoresPermitidos.includes(sector)) {
+    return res.sendStatus(400);
+  }
+
+  const verificarSQL = "SELECT 1 FROM vinculacion WHERE nombre_empresa = ?";
+  dbDuale.query(verificarSQL, [nombre_empresa], (err, result) => {
+    if (err) {
+      console.error("Error al verificar duplicado:", err);
+      return res.sendStatus(500);
+    }
+
+    if (result.length > 0) {
+      return res.sendStatus(409); // 409 Conflict para empresa duplicada
+    }
+
+    const sql = `
+      INSERT INTO vinculacion (
+        nombre_empresa, direccion, contacto_nombre, contacto_puesto, correo_electronico, telefono, pagina_web,
+        estado_convenio, fecha_inicio, fecha_fin, sector, tamano_empresa, ubicacion
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `;
+
+    dbDuale.query(sql, [
+      nombre_empresa, direccion, contacto_nombre, contacto_puesto, correo_electronico, telefono, pagina_web,
+      estado_convenio, fecha_inicio, fecha_fin, sector, tamano_empresa, ubicacion
+    ], (err) => {
+      if (err) {
+        console.error("Error al registrar la vinculación:", err);
+        return res.sendStatus(500);
+      }
+      res.sendStatus(201); // 201 Created
+    });
+  });
+});
+
+// Eliminar estudiante
+app.delete("/estudiantes/:id", (req, res) => {
+  const { id } = req.params;
+  const sql = "DELETE FROM estudiantes WHERE id = ?";
+  
+  dbDuale.query(sql, [id], (err, result) => {
+    if (err) {
+      return res.status(500).json({ error: "Error al eliminar el estudiante." });
+    }
+    if (result.affectedRows === 0) {
+      return res.status(404).json({ error: "Estudiante no encontrado." });
+    }
+    res.json({ message: "Estudiante eliminado correctamente." });
+  });
+});
+
+app.post('/subir_documentos', upload.fields([
+  { name: 'acta' },
+  { name: 'nombramiento' },
+  { name: 'comprobante' },
+  { name: 'convenio' },
+]), (req, res) => {
+  try {
+    const { empresaNombre } = req.body;
+    const acta = req.files['acta'] ? req.files['acta'][0].path : null;
+    const nombramiento = req.files['nombramiento'] ? req.files['nombramiento'][0].path : null;
+    const comprobante = req.files['comprobante'] ? req.files['comprobante'][0].path : null;
+    const convenio = req.files['convenio'] ? req.files['convenio'][0].path : null;
+
+    if (!acta || !nombramiento || !comprobante || !convenio) {
+      return res.status(400).send('Faltan archivos en la solicitud');
+    }
+
+    const query = `
+      INSERT INTO convenios_documentos (empresa_nombre, acta_constitutiva, nombramiento_representante_legal, comprobante_domiciliario, convenio_documento)
+      VALUES (?, ?, ?, ?, ?)
+    `;
+    const values = [empresaNombre, acta, nombramiento, comprobante, convenio];
+
+    dbDuale.query(query, values, (err, result) => {
+      if (err) {
+        console.error('Error al subir documentos:', err);
+        return res.status(500).send('Error al subir documentos');
+      }
+      res.status(200).send('Documentos subidos correctamente');
+    });
+  } catch (err) {
+    console.error('Error inesperado:', err);
+    res.status(500).send('Error inesperado');
+  }
+});
+
+app.get('/obtener_empresas', (req, res) => {
+  const query = 'SELECT id, empresa_nombre FROM convenios_documentos'; // Selecciona id y nombre de la tabla 'empresas'
+
+  dbDuale.query(query, (err, results) => {
+    if (err) {
+      console.error('Error al obtener las empresas:', err);
+      return res.status(500).send('Error al obtener las empresas');
+    }
+    res.status(200).json(results); // Devuelve la lista de empresas como respuesta
+  });
+});
+
+app.get('/descargar_convenio/:empresaNombre', (req, res) => {
+  const { empresaNombre } = req.params;
+  const filePath = path.join(__dirname, 'uploads', `${empresaNombre}_convenio.pdf`);
+
+  // Crear nueva instancia del PDF
+  const doc = new PDFDocument();
+
+  // Crear el archivo en el sistema
+  const writeStream = fs.createWriteStream(filePath);
+  doc.pipe(writeStream);
+
+  // Agregar contenido al PDF
+  doc
+    .fontSize(20)
+    .text('Convenio de Colaboración', { align: 'center' })
+    .moveDown();
+
+  doc
+    .fontSize(14)
+    .text(`Empresa: ${empresaNombre}`)
+    .moveDown();
+
+  doc
+    .text('Este convenio certifica que la empresa ha entregado los siguientes documentos:', { align: 'left' })
+    .moveDown();
+
+  // Lista de documentos subidos
+  const documentos = [
+    'Acta Constitutiva',
+    'Nombramiento Representante Legal',
+    'Comprobante Domiciliario',
+    'Convenio Firmado',
+  ];
+
+  documentos.forEach((documento, index) => {
+    // Asegúrate de que la función esté correctamente estructurada
+    doc
+      .fontSize(12)
+      .text(`${index + 1}. ${documento}`, { indent: 20 });
+  });
+
+  doc
+    .moveDown()
+    .text('_____________________________', { align: 'center' })
+    .text('Firma del Representante', { align: 'center' });
+
+  // Finalizar el PDF
+  doc.end();
+
+  // Escuchar el evento 'finish' para descargar el archivo
+  writeStream.on('finish', () => {
+    res.download(filePath, `${empresaNombre}_convenio.pdf`, (err) => {
+      if (err) {
+        console.error('Error al descargar el convenio:', err);
+        res.status(500).send('Error al descargar el convenio');
+      }
+    });
+  });
+
+  writeStream.on('error', (err) => {
+    console.error('Error al crear el PDF:', err);
+    res.status(500).send('Error al crear el convenio');
+  });
+});
+
+app.post('/agregar_encuesta', (req, res) => {
+  const { nombreEncuesta, descripcion, preguntas } = req.body;
+
+  if (!nombreEncuesta || !preguntas || preguntas.length === 0) {
+    return res.status(400).send('Faltan datos para crear la encuesta');
+  }
+
+  const queryEncuesta = `
+    INSERT INTO encuestas (nombre_encuesta, descripcion)
+    VALUES (?, ?)
+  `;
+  const valuesEncuesta = [nombreEncuesta, descripcion];
+
+  // Insertar la encuesta
+  dbDuale.query(queryEncuesta, valuesEncuesta, (err, result) => {
+    if (err) {
+      console.error('Error al agregar encuesta:', err);
+      return res.status(500).send('Error al agregar encuesta');
+    }
+
+    const encuestaId = result.insertId;
+
+    // Preparar el query para insertar las preguntas
+    const queryPreguntas = `
+      INSERT INTO preguntas (id_encuesta, texto_pregunta)
+      VALUES ?
+    `;
+
+    // Formatear las preguntas para el bulk insert
+    const valuesPreguntas = preguntas.map((pregunta) => [encuestaId, pregunta]);
+
+    // Insertar todas las preguntas asociadas a la encuesta
+    dbDuale.query(queryPreguntas, [valuesPreguntas], (err) => {
+      if (err) {
+        console.error('Error al agregar preguntas:', err);
+        return res.status(500).send('Error al agregar preguntas');
+      }
+      res.status(200).send('Encuesta y preguntas agregadas correctamente');
+    });
+  });
+});
+
+app.get('/obtener_alertas', (req, res) => {
+  const alertas = [
+    { tipo: 'Reinscripción', mensaje: 'La reinscripción inicia el 10 de junio.' },
+    { tipo: 'Pago Titulación', mensaje: 'El pago de titulación debe realizarse antes del 30 de julio.' },
+    { tipo: 'Servicio Estudiantil', mensaje: 'Solicita los servicios estudiantiles antes del 1 de agosto.' },
+    { tipo: 'Evento UTP', mensaje: 'El evento de la UTP será el 15 de mayo.' },
+  ];
+  res.json(alertas);
+});
 
 // Iniciar servidor
 app.listen(PORT, () => {
