@@ -30,7 +30,7 @@ const dbDuale = mysql.createConnection({
   user: 'root',
   password: '',
   database: 'duale'
-});
+})
 
 // Conexión a la nueva base de datos VINCULACION
 const dbVinculacion = mysql.createConnection({
@@ -61,6 +61,17 @@ const upload = multer({
   fileFilter: fileFilter
 });
 
+const storageCarnet = multer.diskStorage({
+  destination: (req, file, cb) => {
+    cb(null, './uploads/carnets'); // Carpeta donde se guardarán los carnets
+  },
+  filename: (req, file, cb) => {
+    cb(null, Date.now() + path.extname(file.originalname)); // Nombre del archivo con timestamp y extensión
+  },
+});
+
+// Crear el middleware multer para manejar los carnets
+const uploadCarnet = multer({ storage: storageCarnet });
 
 // Obtener estudiantes desde la base de datos duale
 app.get('/estudiantes', (req, res) => {
@@ -187,34 +198,27 @@ app.post('/registrar-estudiante-duale', async (req, res) => {
   }
 });
   
-app.post('/registrar-tutor-interno', async (req, res) => {
-  console.log('Datos recibidos en el servidor:', req.body); // Verificar datos entrantes
-
-  const { nombre, telefono, correoElectronico, usuario, password } = req.body;
+app.post("/registrar-tutor-interno", (req, res) => {
+  const { nombre, telefono, correoElectronico, usuario, password, id_alumno } = req.body;
 
   if (!nombre || !telefono || !correoElectronico || !usuario || !password) {
-    return res.status(400).json({ error: 'Todos los campos son obligatorios' });
+    return res.status(400).json({ error: "Faltan datos obligatorios" });
   }
 
-  try {
-    // Encriptar la contraseña antes de insertarla
-    const hashedPassword = await bcrypt.hash(password, 10);
+  const hashedPassword = require("crypto").createHash("sha256").update(password).digest("hex");
 
-    dbDuale.query(
-      'INSERT INTO utp_directores (nombre, telefono, correoElectronico, usuario, password, rol) VALUES ( ?, ?, ?, ?, ?, ?)',
-      [nombre, telefono, correoElectronico, usuario, hashedPassword, 'tutorInterno'],
-      (err, results) => {
-        if (err) {
-          console.error('Error al insertar tutor interno:', err);
-          return res.status(500).json({ error: 'Error al insertar tutor interno' });
-        }
-        res.json({ message: 'Tutor interno registrado exitosamente' });
+  dbDuale.query(
+    "INSERT INTO utp_directores (nombre, telefono, correoElectronico, usuario, password, rol, id_alumno) VALUES (?, ?, ?, ?, ?, 'tutorInterno', ?)",
+    [nombre, telefono, correoElectronico, usuario, hashedPassword, id_alumno || null], // Si no hay alumno, se inserta NULL
+    (err, result) => {
+      if (err) {
+        console.error("Error al registrar tutor:", err);
+        return res.status(500).json({ error: "Error al registrar tutor" });
       }
-    );
-  } catch (error) {
-    console.error('Error en el servidor:', error);
-    res.status(500).json({ error: 'Error en el servidor' });
-  }
+
+      res.json({ message: "Tutor registrado correctamente" });
+    }
+  );
 });
 
   //  Obtener datos de una empresa desde `p_vinculacion`
@@ -378,34 +382,36 @@ app.post('/registrar-tutor-interno', async (req, res) => {
     });
 });
 
+app.post("/tutores-externos", (req, res) => {
+  const { nombre_Tutor, telefono_Tutor, correo_electronico_Tutor, usuario, password, id_alumno } = req.body;
 
-  app.post("/tutores-externos", (req, res) => {
-    const { nombre_Tutor, telefono_Tutor, correo_electronico_Tutor, usuario, password } = req.body;
-  
-    // Encriptar la contraseña antes de guardarla
-    bcrypt.hash(password, 10, (err, hashedPassword) => {
-      if (err) return res.status(500).json({ error: "Error al encriptar la contraseña" });
-  
-      // Query para insertar un nuevo tutor externo con rol por defecto 'tutorExterno'
-      const sqlTutor = `
-        INSERT INTO tutor_externo (nombre_Tutor, telefono_Tutor, correo_electronico_Tutor, usuario, password, rol) 
-        VALUES (?, ?, ?, ?, ?, 'tutorExterno')
-      `;
-  
-      dbDuale.query(sqlTutor, [nombre_Tutor, telefono_Tutor, correo_electronico_Tutor, usuario, hashedPassword], (err, result) => {
-        if (err) {
-          console.error("Error al insertar tutor externo:", err);
-          return res.status(500).json({ error: "Error al registrar tutor externo" });
-        }
-  
-        // Respuesta exitosa, enviamos el usuario creado
-        res.status(200).json({
-          message: "Tutor externo registrado correctamente",
-          usuario: usuario,
-        });
+  if (!nombre_Tutor || !telefono_Tutor || !correo_electronico_Tutor || !usuario || !password) {
+    return res.status(400).json({ error: "Faltan datos obligatorios" });
+  }
+
+  // Encriptar la contraseña
+  bcrypt.hash(password, 10, (err, hashedPassword) => {
+    if (err) return res.status(500).json({ error: "Error al encriptar la contraseña" });
+
+    // Query para insertar un nuevo tutor externo con rol 'tutorExterno'
+    const sqlTutor = `
+      INSERT INTO tutor_externo (nombre_Tutor, telefono_Tutor, correo_electronico_Tutor, usuario, password, rol, id_alumno) 
+      VALUES (?, ?, ?, ?, ?, 'tutorExterno', ?)
+    `;
+
+    dbDuale.query(sqlTutor, [nombre_Tutor, telefono_Tutor, correo_electronico_Tutor, usuario, hashedPassword, id_alumno || null], (err, result) => {
+      if (err) {
+        console.error("Error al insertar tutor externo:", err);
+        return res.status(500).json({ error: "Error al registrar tutor externo" });
+      }
+
+      res.status(200).json({
+        message: "Tutor externo registrado correctamente",
+        usuario: usuario,
       });
     });
   });
+});
   
   app.post("/registrar-alta", (req, res) => {
     console.log(req.body); // Verifica los datos recibidos
@@ -477,7 +483,6 @@ app.post("/seguimiento", async (req, res) => {
     res.status(500).json({ error: "Error del servidor", details: error });
   }
 });
-
 
 app.get("/estudiantes", async (req, res) => {
   try {
@@ -837,6 +842,250 @@ app.get('/obtener_alertas', (req, res) => {
     { tipo: 'Evento UTP', mensaje: 'El evento de la UTP será el 15 de mayo.' },
   ];
   res.json(alertas);
+});
+
+app.get('/empresas', (req, res) => {
+  dbDuale.query('SELECT * FROM vinculacion', (err, results) => {
+    if (err) {
+      console.error('Error al obtener empresas:', err);
+      res.status(500).json({ error: 'Error al obtener empresas' });
+    } else {
+      res.json(results);
+    }
+  });
+});
+
+app.put('/asignar-estudiante', (req, res) => {
+  const { id_empresa, id_estudiante } = req.body;
+
+  if (!id_empresa || !id_estudiante) {
+    return res.status(400).json({ error: "Faltan datos" });
+  }
+
+  dbDuale.query(
+    "UPDATE vinculacion SET id_estudiante = ? WHERE id = ?",
+    [id_estudiante, id_empresa],
+    (err, result) => {
+      if (err) {
+        console.error("Error al asignar estudiante:", err);
+        return res.status(500).json({ error: "Error al asignar estudiante" });
+      }
+      res.json({ message: "Estudiante asignado con éxito" });
+    }
+  );
+});
+
+app.post('/upload-carnet/:idEstudiante', uploadCarnet.single('carnet'), (req, res) => {
+  if (!req.file) {
+    return res.status(400).json({ message: 'No se seleccionó ningún archivo.' });
+  }
+
+  const carnetUrl = req.file.path; // URL del archivo subido
+  const idEstudiante = req.params.idEstudiante;
+
+  // Actualizar el campo 'carnet' en la base de datos
+  const sql = 'UPDATE estudiantes SET carnet = ? WHERE id = ?';
+  dbDuale.query(sql, [carnetUrl, idEstudiante], (err, result) => {
+    if (err) {
+      console.error('Error actualizando el carnet:', err);
+      return res.status(500).json({ message: 'Error al actualizar el carnet' });
+    }
+
+    res.json({ message: 'Carnet subido y actualizado con éxito', carnetUrl });
+  });
+});
+
+app.get("/empresaD/:id", (req, res) => {
+  const empresaId = req.params.id;
+  const sql = "SELECT * FROM vinculacion WHERE id = ?";
+  dbDuale.query(sql, [empresaId], (err, result) => {
+    if (err) {
+      return res.status(500).json({ error: "Error en la consulta" });
+    }
+    if (result.length === 0) {
+      return res.status(404).json({ error: "Empresa no encontrada" });
+    }
+    res.json(result[0]);
+  });
+});
+
+
+// Actualizar datos de una empresa
+app.put("/empresa/:id", (req, res) => {
+  const { id } = req.params;
+  const {
+    nombre_empresa, direccion, contacto_nombre, contacto_puesto, correo_electronico, telefono,
+    pagina_web, estado_convenio, fecha_inicio, fecha_fin, sector, tamano_empresa, ubicacion,
+  } = req.body;
+
+  const sql = `
+    UPDATE vinculacion SET 
+    nombre_empresa = ?, direccion = ?, contacto_nombre = ?, contacto_puesto = ?, 
+    correo_electronico = ?, telefono = ?, pagina_web = ?, estado_convenio = ?, 
+    fecha_inicio = ?, fecha_fin = ?, sector = ?, tamano_empresa = ?, ubicacion = ? 
+    WHERE id = ?
+  `;
+
+  dbDuale.query(
+    sql,
+    [
+      nombre_empresa, direccion, contacto_nombre, contacto_puesto, correo_electronico, telefono,
+      pagina_web, estado_convenio, fecha_inicio, fecha_fin, sector, tamano_empresa, ubicacion, id,
+    ],
+    (err, result) => {
+      if (err) {
+        res.status(500).json({ error: "Error al actualizar los datos" });
+        return;
+      }
+      res.json({ message: "Empresa actualizada correctamente" });
+    }
+  );
+});
+
+// Ruta para obtener vinculaciones
+app.get("/api/vinculaciones", (req, res) => {
+  const query = `
+    SELECT v.id_estudiante, e.nombre AS nombre_estudiante, v.nombre_empresa 
+    FROM vinculacion v 
+    JOIN estudiantes e ON v.id_estudiante = e.id;
+  `;
+
+  dbDuale.query(query, (error, results) => {
+    if (error) {
+      console.error("Error en /api/vinculaciones:", error);
+      return res.status(500).json({ error: "Error al obtener vinculaciones" });
+    }
+    res.json(results);
+  });
+});
+
+// Ruta para obtener información de un estudiante
+app.get("/api/estudiantes/:id", (req, res) => {
+  const { id } = req.params;
+  const query = "SELECT * FROM estudiantes WHERE id = ?";
+
+  dbDuale.query(query, [id], (error, results) => {
+    if (error) {
+      console.error("Error en /api/estudiantes/:id:", error);
+      return res.status(500).json({ error: "Error al obtener datos del estudiante" });
+    }
+
+    if (results.length === 0) {
+      return res.status(404).json({ error: "Estudiante no encontrado" });
+    }
+
+    res.json(results[0]);
+  });
+});
+
+// Ruta para obtener las encuestas
+app.get('/encuestas', (req, res) => {
+  const query = 'SELECT * FROM encuestas';
+  
+  dbDuale.query(query, (err, results) => {
+    if (err) {
+      return res.status(500).json({ error: err.message });
+    }
+    res.json(results);
+  });
+});
+
+// Ruta para obtener las preguntas de una encuesta
+app.get('/preguntas/:id_encuesta', (req, res) => {
+  const { id_encuesta } = req.params;
+  const query = 'SELECT * FROM preguntas WHERE id_encuesta = ?';
+  
+  dbDuale.query(query, [id_encuesta], (err, results) => {
+    if (err) {
+      return res.status(500).json({ error: err.message });
+    }
+    res.json(results);
+  });
+});
+
+// Ruta para guardar respuestas
+app.post('/respuestas', (req, res) => {
+  const { encuestaId, respuestas, idTutor } = req.body;
+
+  // Verificar si el tutor ya respondió la encuesta
+  const checkQuery = 'SELECT * FROM respuestas WHERE id_encuesta = ? AND id_tutor = ?';
+  dbDuale.query(checkQuery, [encuestaId, idTutor], (err, results) => {
+    if (err) {
+      return res.status(500).json({ error: err.message });
+    }
+
+    if (results.length > 0) {
+      // Si ya existe una respuesta del tutor para esta encuesta
+      return res.status(400).json({ error: 'Este tutor ya ha respondido esta encuesta.' });
+    }
+
+    // Si no hay respuestas previas, proceder con la inserción de las nuevas respuestas
+    respuestas.forEach((respuesta) => {
+      const query = 'INSERT INTO respuestas (id_encuesta, id_tutor, id_pregunta, respuesta) VALUES (?, ?, ?, ?)';
+      dbDuale.query(query, [encuestaId, idTutor, respuesta.id_pregunta, respuesta.respuesta], (err) => {
+        if (err) {
+          return res.status(500).json({ error: err.message });
+        }
+      });
+    });
+
+    res.json({ message: 'Respuestas guardadas exitosamente' });
+  });
+});
+
+app.get('/api/respuestas', (req, res) => {
+  const { idEncuesta, idTutor } = req.query; // Obtener los parámetros de consulta
+
+  let query = `
+    SELECT 
+        e.nombre_encuesta,
+        e.descripcion,
+        r.respuesta,
+        r.fecha_creacion AS fecha_respuesta,
+        t.nombre_Tutor,
+        p.texto_pregunta
+    FROM 
+        respuestas r
+    JOIN 
+        preguntas p ON r.id_pregunta = p.id
+    JOIN 
+        encuestas e ON r.id_encuesta = e.id
+    JOIN 
+        tutor_externo t ON r.id_tutor = t.id
+    WHERE 
+        r.id_encuesta = ?
+  `;
+  
+  // Si se proporciona un idTutor, filtramos por tutor
+  if (idTutor) {
+    query += ' AND r.id_tutor = ?';
+  }
+
+  query += ' ORDER BY t.nombre_Tutor, r.fecha_creacion;';
+
+  const queryParams = idTutor ? [idEncuesta, idTutor] : [idEncuesta];
+
+  dbDuale.query(query, queryParams, (err, rows) => {
+    if (err) {
+      console.error('Error al obtener las respuestas: ' + err.stack);
+      return res.status(500).json({ error: 'Error al obtener las respuestas' });
+    }
+
+    if (rows.length === 0) {
+      return res.status(404).json({ message: 'No se encontraron respuestas para esta encuesta' });
+    }
+
+    res.json(rows);
+  });
+});
+
+app.get('/tutores', (req, res) => {
+  dbDuale.query('SELECT * FROM tutor_externo', (err, rows) => {
+    if (err) {
+      return res.status(500).json({ error: 'Error al obtener los tutores' });
+    }
+    res.json(rows);
+  });
 });
 
 // Iniciar servidor
