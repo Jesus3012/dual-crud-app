@@ -198,27 +198,35 @@ app.post('/registrar-estudiante-duale', async (req, res) => {
   }
 });
   
-app.post("/registrar-tutor-interno", (req, res) => {
+app.post("/registrar-tutor-interno", async (req, res) => {
   const { nombre, telefono, correoElectronico, usuario, password, id_alumno } = req.body;
 
+  // Validación de campos obligatorios
   if (!nombre || !telefono || !correoElectronico || !usuario || !password) {
     return res.status(400).json({ error: "Faltan datos obligatorios" });
   }
 
-  const hashedPassword = require("crypto").createHash("sha256").update(password).digest("hex");
+  try {
+    // Hashear la contraseña con bcryptjs
+    const hashedPassword = await bcrypt.hash(password, 10); // 10 rondas de salting
 
-  dbDuale.query(
-    "INSERT INTO utp_directores (nombre, telefono, correoElectronico, usuario, password, rol, id_alumno) VALUES (?, ?, ?, ?, ?, 'tutorInterno', ?)",
-    [nombre, telefono, correoElectronico, usuario, hashedPassword, id_alumno || null], // Si no hay alumno, se inserta NULL
-    (err, result) => {
-      if (err) {
-        console.error("Error al registrar tutor:", err);
-        return res.status(500).json({ error: "Error al registrar tutor" });
+    // Insertar en la base de datos
+    dbDuale.query(
+      "INSERT INTO utp_directores (nombre, telefono, correoElectronico, usuario, password, rol, id_alumno) VALUES (?, ?, ?, ?, ?, 'tutorInterno', ?)",
+      [nombre, telefono, correoElectronico, usuario, hashedPassword, id_alumno || null],
+      (err, result) => {
+        if (err) {
+          console.error("Error al registrar tutor:", err);
+          return res.status(500).json({ error: "Error al registrar tutor" });
+        }
+
+        res.json({ message: "Tutor registrado correctamente" });
       }
-
-      res.json({ message: "Tutor registrado correctamente" });
-    }
-  );
+    );
+  } catch (error) {
+    console.error("Error al hashear contraseña:", error);
+    return res.status(500).json({ error: "Error al procesar la contraseña" });
+  }
 });
 
   //  Obtener datos de una empresa desde `p_vinculacion`
@@ -437,52 +445,118 @@ app.post("/tutores-externos", (req, res) => {
       }
     });
   });
+
+  app.get("/tutor_externo/:id/alumno", (req, res) => {
+    const tutorId = req.params.id;
   
-app.post("/seguimiento", async (req, res) => {
-  try {
-    const { estudiante_id, tutor_externo_id, utp_director_id, retroalimentacion, comentario } = req.body;
+    const query = `
+      SELECT a.id, a.nombre
+      FROM tutor_externo te
+      INNER JOIN estudiantes a ON te.id_alumno = a.id
+      WHERE te.id = ?
+    `;
+  
+    dbDuale.query(query, [tutorId], (err, results) => {
+      if (err) {
+        console.error("Error al obtener el alumno asignado:", err);
+        return res.status(500).json({ error: "Error al obtener el alumno asignado", details: err });
+      }
+  
+      if (results.length === 0) {
+        return res.status(404).json({ error: "No se encontró un alumno asignado a este tutor externo" });
+      }
+  
+      res.json(results[0]);
+    });
+  });
 
-    if (!estudiante_id || !retroalimentacion || !comentario) {
-      return res.status(400).json({ error: "Faltan datos obligatorios" });
+  app.get("/utp_director/:id/alumno", (req, res) => {
+    const directorId = req.params.id;
+  
+    const query = `
+      SELECT a.id, a.nombre
+      FROM utp_directores utp
+      INNER JOIN estudiantes a ON utp.id_alumno = a.id
+      WHERE utp.id = ?
+    `;
+  
+    dbDuale.query(query, [directorId], (err, results) => {
+      if (err) {
+        console.error("Error al obtener el alumno asignado:", err);
+        return res.status(500).json({ error: "Error al obtener el alumno asignado", details: err });
+      }
+  
+      if (results.length === 0) {
+        return res.status(404).json({ error: "No se encontró un alumno asignado a este tutor interno" });
+      }
+  
+      res.json(results[0]);
+    });
+  });
+  
+  app.post("/seguimiento", async (req, res) => {
+    try {
+      const { tutor_externo_id, utp_director_id, retroalimentacion, comentario } = req.body;
+  
+      if ((!tutor_externo_id && !utp_director_id) || !retroalimentacion || !comentario) {
+        return res.status(400).json({ error: "Faltan datos obligatorios" });
+      }
+  
+      let estudiante_id = null;
+  
+      // Si es seguimiento del tutor externo
+      if (tutor_externo_id) {
+        const alumnoQuery = `SELECT id_alumno FROM tutor_externo WHERE id = ?`;
+        dbDuale.query(alumnoQuery, [tutor_externo_id], (err, results) => {
+          if (err) {
+            console.error("Error al buscar alumno asignado:", err);
+            return res.status(500).json({ error: "Error al obtener alumno asignado", details: err });
+          }
+  
+          if (results.length === 0 || !results[0].id_alumno) {
+            return res.status(404).json({ error: "No se encontró un alumno asignado a este tutor externo" });
+          }
+  
+          estudiante_id = results[0].id_alumno;
+  
+          const queryExterno = `
+            INSERT INTO seguimiento (estudiante_id, tutor_externo_id, retroalimentacion, comentario) 
+            VALUES (?, ?, ?, ?)`;
+          const valuesExterno = [estudiante_id, tutor_externo_id, retroalimentacion, comentario];
+  
+          dbDuale.query(queryExterno, valuesExterno, (err) => {
+            if (err) {
+              console.error("Error en la base de datos (tutor externo):", err); 
+              return res.status(500).json({ error: "Error en la base de datos (tutor externo)", details: err });
+            }
+  
+            return res.json({ message: "Seguimiento guardado correctamente" });
+          });
+        });
+  
+      } else if (utp_director_id) {
+        // Si viene del tutor interno (director)
+        const queryInterno = `
+          INSERT INTO seguimiento (estudiante_id, utp_director_id, retroalimentacion, comentario) 
+          VALUES (?, ?, ?, ?)`;
+        const valuesInterno = [req.body.estudiante_id, utp_director_id, retroalimentacion, comentario];
+  
+        dbDuale.query(queryInterno, valuesInterno, (err) => {
+          if (err) {
+            console.error("Error en la base de datos (tutor interno):", err); 
+            return res.status(500).json({ error: "Error en la base de datos (tutor interno)", details: err });
+          }
+  
+          return res.json({ message: "Seguimiento guardado correctamente" });
+        });
+      }
+  
+    } catch (error) {
+      console.error("Error del servidor:", error);
+      res.status(500).json({ error: "Error del servidor", details: error });
     }
-
-    // Insertar seguimiento con tutor externo si existe
-    if (tutor_externo_id) {
-      const queryExterno = `
-        INSERT INTO seguimiento (estudiante_id, tutor_externo_id, retroalimentacion, comentario) 
-        VALUES (?, ?, ?, ?)`;
-      const valuesExterno = [estudiante_id, tutor_externo_id, retroalimentacion, comentario];
-
-      dbDuale.query(queryExterno, valuesExterno, (err) => {
-        if (err) {
-          console.error("Error en la base de datos (tutor externo):", err); 
-          return res.status(500).json({ error: "Error en la base de datos (tutor externo)", details: err });
-        }
-      });
-    }
-
-    // Insertar seguimiento con tutor interno si existe
-    if (utp_director_id) {
-      const queryInterno = `
-        INSERT INTO seguimiento (estudiante_id, utp_director_id, retroalimentacion, comentario) 
-        VALUES (?, ?, ?, ?)`;
-      const valuesInterno = [estudiante_id, utp_director_id, retroalimentacion, comentario];
-
-      dbDuale.query(queryInterno, valuesInterno, (err) => {
-        if (err) {
-          console.error("Error en la base de datos (tutor interno):", err); 
-          return res.status(500).json({ error: "Error en la base de datos (tutor interno)", details: err });
-        }
-      });
-    }
-
-    res.json({ message: "Seguimiento guardado correctamente" });
-
-  } catch (error) {
-    console.error("Error del servidor:", error);
-    res.status(500).json({ error: "Error del servidor", details: error });
-  }
-});
+  });
+  
 
 app.get("/estudiantes", async (req, res) => {
   try {
@@ -573,15 +647,16 @@ app.get('/seguimiento/:estudiante_id', (req, res) => {
   });
 });
 
-
-app.get('/mostrar-datos/tutores-internos', (req, res) => {
-  const query = "SELECT nombre, telefono, correoElectronico FROM utp_directores WHERE rol = 'tutorInterno'";
-  dbDuale.query(query, (error, results) => {
+// Obtener tutor por id_alumno
+app.get('/mostrar-datos/tutor-interno/:idAlumno', (req, res) => {
+  const idAlumno = req.params.idAlumno;
+  const query = "SELECT nombre, telefono, correoElectronico FROM utp_directores WHERE rol = 'tutorInterno' AND id_alumno = ?";
+  dbDuale.query(query, [idAlumno], (error, results) => {
     if (error) {
-      console.error('Error al obtener los datos:', error);
-      res.status(500).json({ error: 'Error al obtener los datos' });
+      console.error('Error al obtener el tutor:', error);
+      res.status(500).json({ error: 'Error al obtener el tutor' });
     } else {
-      res.json(results);
+      res.json(results[0]); // Solo uno porque es un tutor por alumno
     }
   });
 });
@@ -1085,6 +1160,47 @@ app.get('/tutores', (req, res) => {
       return res.status(500).json({ error: 'Error al obtener los tutores' });
     }
     res.json(rows);
+  });
+});
+
+app.get('/api/empresa-vinculada', (req, res) => {
+  const { idAlumno } = req.query;
+
+  if (!idAlumno) {
+    return res.status(400).json({ error: 'Falta el parámetro idAlumno' });
+  }
+
+  const query = `
+    SELECT 
+      nombre_empresa,
+      direccion,
+      contacto_nombre,
+      contacto_puesto,
+      correo_electronico,
+      telefono,
+      pagina_web,
+      estado_convenio,
+      fecha_inicio,
+      fecha_fin,
+      sector,
+      tamano_empresa,
+      ubicacion
+    FROM vinculacion
+    WHERE id_estudiante = ?
+    LIMIT 1
+  `;
+
+  dbDuale.query(query, [idAlumno], (err, results) => {
+    if (err) {
+      console.error('Error al obtener la empresa vinculada:', err);
+      return res.status(500).json({ error: 'Error al consultar la base de datos' });
+    }
+
+    if (results.length === 0) {
+      return res.status(404).json({ message: 'No se encontró empresa vinculada para este alumno' });
+    }
+
+    res.json(results[0]); // Devuelve todos los campos
   });
 });
 
