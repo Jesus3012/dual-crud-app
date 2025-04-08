@@ -282,7 +282,6 @@ app.post("/registrar-tutor-interno", async (req, res) => {
     );
   });
 
-
   app.post('/registrar-usuario', async (req, res) => {
     const { usuario, password, rol } = req.body;
   
@@ -557,7 +556,6 @@ app.post("/tutores-externos", (req, res) => {
     }
   });
   
-
 app.get("/estudiantes", async (req, res) => {
   try {
     const query = "SELECT id, nombre FROM estudiantes";
@@ -686,7 +684,6 @@ app.get("/altas/:estudianteAId", (req, res) => {
     res.status(200).json(results);
   });
 });
-
 
 app.post("/registrar-vinculacion", (req, res) => {
   const {
@@ -984,7 +981,6 @@ app.get("/empresaD/:id", (req, res) => {
   });
 });
 
-
 // Actualizar datos de una empresa
 app.put("/empresa/:id", (req, res) => {
   const { id } = req.params;
@@ -1203,6 +1199,173 @@ app.get('/api/empresa-vinculada', (req, res) => {
     res.json(results[0]); // Devuelve todos los campos
   });
 });
+
+// Eliminar estudiante por ID
+app.delete('/estudiantes/:id', (req, res) => {
+  const id = req.params.id;
+  dbDuale.query('DELETE FROM estudiantes WHERE id = ?', [id], (err) => {
+    if (err) {
+      console.error('Error al eliminar estudiante:', err);
+      return res.status(500).json({ error: 'No se pudo eliminar el estudiante' });
+    }
+    res.json({ success: true });
+  });
+});
+
+// Editar estudiante por ID
+app.put('/estudiantes/:id', (req, res) => {
+  const id = req.params.id;
+  const {
+    matricula,  nombre,  fechaNacimiento,  curp,  genero,  division,  programaEstudios,  seguridadSocial,
+    status,  cuatrimestre, correoElectronico,  telefono
+  } = req.body;
+
+  dbDuale.query(
+    `UPDATE estudiantes SET 
+      matricula = ?,  nombre = ?,  fechaNacimiento = ?,  curp = ?,  genero = ?,  division = ?, 
+      programaEstudios = ?,  seguridadSocial = ?,  status = ?, cuatrimestre = ?,  correoElectronico = ?,  telefono = ? 
+    WHERE id = ?`,
+    [
+      matricula,  nombre,  fechaNacimiento,  curp,  genero, division,  programaEstudios,  seguridadSocial,
+      status,  cuatrimestre,  correoElectronico,  telefono,  id
+    ],
+    (err) => {
+      if (err) {
+        console.error('Error al editar estudiante:', err);
+        return res.status(500).json({ error: 'No se pudo editar el estudiante' });
+      }
+      res.json({ success: true });
+    }
+  );
+});
+
+// Recuperar contraseña (generar nueva, encriptar y guardar)
+app.post('/estudiantes/recuperar/:id', async (req, res) => {
+  const id = req.params.id;
+  const nuevaContraseña = Math.random().toString(36).slice(-8);
+  const hash = await bcrypt.hash(nuevaContraseña, 10);
+
+  dbDuale.query('UPDATE estudiantes SET password = ? WHERE id = ?', [hash, id], (err) => {
+    if (err) {
+      console.error('Error al recuperar contraseña:', err);
+      return res.status(500).json({ error: 'Error al actualizar la contraseña' });
+    }
+    res.json({ nuevaContraseña }); // La contraseña nueva que puedes enviar por correo o mostrar
+  });
+});
+
+//  TUTORES INTERNOS
+
+// Obtener todos los tutores internos
+app.get('/tutoresInternos', (req, res) => {
+  dbDuale.query('SELECT * FROM utp_directores', (err, results) => {
+    if (err) return res.status(500).json({ error: 'Error al obtener tutores internos' });
+    res.json(results);
+  });
+});
+
+// Editar tutor interno
+app.put('/tutoresInternos/:id', (req, res) => {
+  const { nombre, telefono, correoElectronico, id_alumno } = req.body;
+  const { id } = req.params;
+  dbDuale.query(
+    'UPDATE utp_directores SET nombre = ?, telefono = ?, correoElectronico = ?, id_alumno = ? WHERE id = ?',
+    [nombre, telefono, correoElectronico, id_alumno, id],
+    (err) => {
+      if (err) return res.status(500).json({ error: 'Error al actualizar tutor interno' });
+      res.json({ success: true });
+    }
+  );
+});
+
+// Eliminar tutor interno
+app.delete('/tutoresInternos/:id', (req, res) => {
+  const { id } = req.params;
+  dbDuale.query('DELETE FROM utp_directores WHERE id = ?', [id], (err) => {
+    if (err) return res.status(500).json({ error: 'Error al eliminar tutor interno' });
+    res.json({ success: true });
+  });
+});
+
+// Recuperar contraseña tutor interno
+app.put('/tutoresInternos/recuperar/:id', async (req, res) => {
+  const { id } = req.params;
+
+  // Generar una nueva contraseña aleatoria
+  const nuevaContraseña = Math.random().toString(36).slice(-8);  // Contraseña aleatoria de 8 caracteres
+  const hashedPassword = await bcrypt.hash(nuevaContraseña, 10);  // Encriptar la nueva contraseña
+
+  // Actualizar la contraseña en la base de datos
+  dbDuale.query(
+    'UPDATE utp_directores SET password = ? WHERE id = ?',
+    [hashedPassword, id],
+    (err) => {
+      if (err) {
+        console.error('Error al recuperar contraseña:', err);
+        return res.status(500).json({ error: 'Error al actualizar la contraseña' });
+      }
+      // Responder con la nueva contraseña (para enviarla por correo o mostrar)
+      res.json({ nuevaContraseña });  // Devolver la contraseña nueva en texto claro
+    }
+  );
+});
+
+// TUTORES EXTERNOS
+
+// Obtener todos los tutores externos
+app.get('/tutoresExternos', (req, res) => {
+  dbDuale.query('SELECT * FROM tutor_externo', (err, results) => {
+    if (err) return res.status(500).json({ error: 'Error al obtener tutores externos' });
+    res.json(results);
+  });
+});
+
+// Editar tutor externo
+app.put('/tutoresExternos/:id', (req, res) => {
+  const { nombre_Tutor, telefono_Tutor, correo_electronico_Tutor, id_alumno } = req.body;
+  const { id } = req.params;
+  dbDuale.query(
+    'UPDATE tutor_externo SET nombre_Tutor = ?, telefono_Tutor = ?, correo_electronico_Tutor = ?, id_alumno = ? WHERE id = ?',
+    [nombre_Tutor, telefono_Tutor, correo_electronico_Tutor, id_alumno, id],
+    (err) => {
+      if (err) return res.status(500).json({ error: 'Error al actualizar tutor externo' });
+      res.json({ success: true });
+    }
+  );
+});
+
+// Eliminar tutor externo
+app.delete('/tutoresExternos/:id', (req, res) => {
+  const { id } = req.params;
+  dbDuale.query('DELETE FROM tutor_externo WHERE id = ?', [id], (err) => {
+    if (err) return res.status(500).json({ error: 'Error al eliminar tutor externo' });
+    res.json({ success: true });
+  });
+});
+
+// Recuperar contraseña tutor externo
+app.put('/tutoresExternos/recuperar/:id', async (req, res) => {
+  const { id } = req.params;
+
+  // Generar una nueva contraseña aleatoria
+  const nuevaContraseña = Math.random().toString(36).slice(-8);  // Contraseña aleatoria de 8 caracteres
+  const hashedPassword = await bcrypt.hash(nuevaContraseña, 10);  // Encriptar la nueva contraseña
+
+  // Actualizar la contraseña en la base de datos
+  dbDuale.query(
+    'UPDATE tutor_externo SET password = ? WHERE id = ?',
+    [hashedPassword, id],
+    (err) => {
+      if (err) {
+        console.error('Error al recuperar contraseña:', err);
+        return res.status(500).json({ error: 'Error al actualizar la contraseña' });
+      }
+      // Responder con la nueva contraseña (para enviarla por correo o mostrar)
+      res.json({ nuevaContraseña });  // Devolver la contraseña nueva en texto claro
+    }
+  );
+});
+
 
 // Iniciar servidor
 app.listen(PORT, () => {
